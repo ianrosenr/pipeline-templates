@@ -203,9 +203,11 @@ jobs:
           BUILT: ${{ needs.changes.outputs.build }}
         run: |
           live='{}'
-          if flux pull artifact "oci://$BUNDLE:main" --output "$RUNNER_TEMP/live" 2>/dev/null; then
+          mkdir -p "$RUNNER_TEMP/live" # flux pull needs the folder to exist
+          if out=$(flux pull artifact "oci://$BUNDLE:main" --output "$RUNNER_TEMP/live" 2>&1); then
             live=$(yq '.data["values.yaml"]' "$RUNNER_TEMP/live/_images.yaml" | yq -o=json '.components // {}')
-          else echo "no live bundle yet (first release)"; fi
+          elif grep -qE 'MANIFEST_UNKNOWN|NAME_UNKNOWN' <<<"$out"; then echo "no live bundle yet (first release)"
+          else echo "::error::can't read the live bundle: $out"; exit 1; fi
 
           images='{}'
           while read -r name; do
@@ -219,10 +221,12 @@ jobs:
           done < <(jq -r '.[].name' <<<"$COMPONENTS")
           echo "images: $images"
 
-          # A ConfigMap the app's HelmRelease reads with valuesFrom: { kind: ConfigMap, name: <app>-images }
+          # A ConfigMap the app's HelmRelease reads with valuesFrom: { kind: ConfigMap, name: <app>-images }.
+          # The watch label makes Flux apply a change at once (else it waits for the HelmRelease's 10 min timer).
           VALUES=$(jq '{components: .}' <<<"$images" | yq -p=json -o=yaml) \
             yq -n '.apiVersion = "v1" | .kind = "ConfigMap"
-                   | .metadata = {"name": strenv(APP) + "-images", "namespace": "flux-system"}
+                   | .metadata = {"name": strenv(APP) + "-images", "namespace": "flux-system",
+                                  "labels": {"reconcile.fluxcd.io/watch": "Enabled"}}
                    | .data."values.yaml" = strenv(VALUES)' > deploy/_images.yaml
           cat deploy/_images.yaml
       - name: push bundle, point :main at it

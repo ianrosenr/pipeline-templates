@@ -19,7 +19,7 @@
 #   changes -> lint -> typecheck + test (parallel) -> build -> release (main only: bundle deploy/ -> GHCR :main)
 #   register (main only, independent): make sure homelab's Flux watches this app's bundle
 #
-# What each lang runs (in the component's "dir"):
+# What each lang runs (in the component's "dir"). lang left out = detected from the files in "dir":
 #   python (uv + pyproject.toml, ruff/mypy/pytest as dev deps): ruff check, ruff format --check | mypy . | pytest
 #   node   (pnpm, package.json scripts "typecheck" and "test"):  (no lint yet)                  | pnpm typecheck | pnpm test
 name: deploy
@@ -33,10 +33,11 @@ on:
         required: true
       components:
         description: >-
-          JSON list, one entry per image: name, lang (python|node), dir (where checks run, default "."),
+          JSON list, one entry per image: name, lang (python|node; leave out = detected: pyproject.toml -> python,
+          package.json -> node, in dir), dir (where checks run, default "."),
           dockerfile, context (build folder), paths (space-separated: a change under any of these re-checks and rebuilds it).
         type: string
-        default: '[{"name":"app","lang":"node","dir":".","dockerfile":"Dockerfile","context":".","paths":"."}]'
+        default: '[{"name":"app","dir":".","dockerfile":"Dockerfile","context":".","paths":"."}]'
       cluster:
         description: "homelab cluster folder to register in (clusters/<cluster>/apps). Default home = homeserver."
         type: string
@@ -74,6 +75,15 @@ jobs:
           changed() { ! git cat-file -e "${BEFORE:-none}^{commit}" 2>/dev/null || ! git diff --quiet "$BEFORE" HEAD -- "$@"; }
           picked='[]'
           while read -r c; do
+            # lang missing or "auto": pyproject.toml -> python, package.json -> node (in the component's dir)
+            if [ "$(jq -r '.lang // "auto"' <<<"$c")" = auto ]; then
+              d=$(jq -r '.dir // "."' <<<"$c"); n=$(jq -r .name <<<"$c")
+              if [ -f "$d/pyproject.toml" ]; then lang=python
+              elif [ -f "$d/package.json" ]; then lang=node
+              else echo "::error::$n: can't tell the language: no pyproject.toml or package.json in $d (or set lang)"; exit 1; fi
+              c=$(jq -c --arg l "$lang" '.lang = $l' <<<"$c")
+              echo "$n: lang $lang (detected)"
+            fi
             read -ra paths <<<"$(jq -r .paths <<<"$c")" # "apps/api packages" -> (apps/api packages)
             if changed "${paths[@]}"; then picked=$(jq -c --argjson c "$c" '. + [$c]' <<<"$picked"); fi
           done < <(jq -c '.[]' <<<"$COMPONENTS")

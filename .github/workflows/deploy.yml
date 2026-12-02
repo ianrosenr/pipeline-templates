@@ -21,7 +21,7 @@
 #
 # What each lang runs (in the component's "dir"). lang left out = detected from the files in "dir":
 #   python (uv + pyproject.toml + uv.lock): ruff check, ruff format --check | mypy . | pytest
-#     The pipeline brings ruff/mypy/pytest at the versions below; the repo needs not list them.
+#     The pipeline brings ruff/mypy/pytest at the versions below; the repo need not list them.
 #   node   (pnpm, package.json scripts "typecheck" and "test"):  (no lint yet)                  | pnpm typecheck | pnpm test
 name: deploy
 

@@ -6,7 +6,7 @@
 #     workflow_dispatch: {}      # manual run = check + build everything
 #   jobs:
 #     deploy:
-#       uses: ianrosenr/pipeline-templates/.github/workflows/deploy.yml@v1
+#       uses: ianrosenr/pipeline-templates/.github/workflows/deploy.yml@main  # every repo uses the latest pipeline (no version tag)
 #       permissions: { contents: read, packages: write } # packages = push images + bundles to GHCR
 #       with:
 #         app: my-app

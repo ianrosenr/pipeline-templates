@@ -273,10 +273,11 @@ jobs:
             echo "template up to date ($have)"
           fi
 
-  # Make sure homelab's Flux watches this app's bundle. Does nothing if it already does.
+  # Make sure homelab's Flux watches this app's bundle. Does nothing if it already does. Waits for the checks.
   register:
-    needs: changes
-    if: needs.changes.outputs.release == 'true'
+    needs: [changes, build] # only after every check passed (a failed check = nothing added to homelab)
+    # same rule as release: skipped build (only deploy/ changed) is fine; any failed check stops it
+    if: "!cancelled() && !failure() && needs.changes.outputs.release == 'true'"
     runs-on: ubuntu-latest
     steps:
       - name: check app + cluster name

@@ -6,7 +6,7 @@
 #     workflow_dispatch: {}      # manual run = check + build everything
 #   jobs:
 #     deploy:
-#       uses: ianrosenr/pipeline-templates/.github/workflows/deploy.yml@v1
+#       uses: ianrosenr/pipeline-templates/.github/workflows/deploy.yml@main  # every repo uses the latest pipeline (no version tag)
 #       permissions: { contents: read, packages: write } # packages = push images + bundles to GHCR
 #       with:
 #         app: my-app
@@ -20,7 +20,8 @@
 #   register (main only, independent): make sure homelab's Flux watches this app's bundle
 #
 # What each lang runs (in the component's "dir"). lang left out = detected from the files in "dir":
-#   python (uv + pyproject.toml, ruff/mypy/pytest as dev deps): ruff check, ruff format --check | mypy . | pytest
+#   python (uv + pyproject.toml + uv.lock): ruff check, ruff format --check | mypy . | pytest
+#     The pipeline brings ruff/mypy/pytest at the versions below; the repo need not list them.
 #   node   (pnpm, package.json scripts "typecheck" and "test"):  (no lint yet)                  | pnpm typecheck | pnpm test
 name: deploy
 
@@ -45,6 +46,11 @@ on:
     secrets:
       HOMELAB_APP_ID: { required: true } # the homelab-deployer GitHub App
       HOMELAB_APP_KEY: { required: true } # its private key (PEM)
+
+env: # python check tools: the pipeline owns these versions (bump here, every repo follows)
+  RUFF: 0.17.6
+  MYPY: 2.4.1
+  PYTEST: 9.2.0
 
 jobs:
   # Which components changed? Is this a release (main) or a snapshot (PR/branch)?
@@ -107,8 +113,8 @@ jobs:
         with: { enable-cache: true }
       - if: matrix.component.lang == 'python'
         run: |
-          uv run --locked ruff check .
-          uv run --locked ruff format --check .
+          uvx ruff@${{ env.RUFF }} check .
+          uvx ruff@${{ env.RUFF }} format --check .
       - if: matrix.component.lang != 'python'
         run: echo "no linter for ${{ matrix.component.lang }} yet"
 
@@ -126,7 +132,7 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with: { enable-cache: true }
       - if: matrix.component.lang == 'python'
-        run: uv run --locked mypy .
+        run: uv run --locked --with mypy==${{ env.MYPY }} mypy .
       - if: matrix.component.lang == 'node'
         uses: pnpm/action-setup@v4 # pnpm version comes from package.json "packageManager"
       - if: matrix.component.lang == 'node'
@@ -151,7 +157,7 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with: { enable-cache: true }
       - if: matrix.component.lang == 'python'
-        run: uv run --locked pytest
+        run: uv run --locked --with pytest==${{ env.PYTEST }} pytest
       - if: matrix.component.lang == 'node'
         uses: pnpm/action-setup@v4
       - if: matrix.component.lang == 'node'

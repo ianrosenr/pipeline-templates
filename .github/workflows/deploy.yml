@@ -18,6 +18,7 @@
 # Stages (each only for components whose paths changed):
 #   changes -> lint -> typecheck + test (parallel) -> build -> release (main only: bundle deploy/ -> GHCR :main)
 #   register (main only, independent): make sure homelab's Flux watches this app's bundle
+#   A *.md file is not a change (no checks, no build, no release), except under <dir>/content/: markdown the app uses.
 #
 # What each lang runs (in the component's "dir"). lang left out = detected from the files in "dir":
 #   python (uv + pyproject.toml + uv.lock): ruff check, ruff format --check | mypy . | pytest
@@ -58,7 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.pick.outputs.build }} # the subset of `components` to check + build
-      deploy: ${{ steps.pick.outputs.deploy }} # did deploy/ change? (config-only change still needs a release)
+      deploy: ${{ steps.pick.outputs.deploy }} # did deploy/ change (not *.md)? (config-only change still needs a release)
       release: ${{ steps.kind.outputs.release }}
       tag: ${{ steps.kind.outputs.tag }}
     steps:
@@ -79,6 +80,7 @@ jobs:
         run: |
           # no usable "before" commit -> everything counts as changed
           changed() { ! git cat-file -e "${BEFORE:-none}^{commit}" 2>/dev/null || ! git diff --quiet "$BEFORE" HEAD -- "$@"; }
+          no_md=':(exclude,glob)**/*.md' # docs are not code; <dir>/content/ is checked on its own below
           picked='[]'
           while read -r c; do
             # lang missing or "auto": pyproject.toml -> python, package.json -> node (in the component's dir)
@@ -91,9 +93,9 @@ jobs:
               echo "$n: lang $lang (detected)"
             fi
             read -ra paths <<<"$(jq -r .paths <<<"$c")" # "apps/api packages" -> (apps/api packages)
-            if changed "${paths[@]}"; then picked=$(jq -c --argjson c "$c" '. + [$c]' <<<"$picked"); fi
+            if changed "${paths[@]}" "$no_md" || changed "$(jq -r '.dir // "."' <<<"$c")/content"; then picked=$(jq -c --argjson c "$c" '. + [$c]' <<<"$picked"); fi
           done < <(jq -c '.[]' <<<"$COMPONENTS")
-          if changed deploy; then deploy=true; else deploy=false; fi
+          if changed deploy "$no_md"; then deploy=true; else deploy=false; fi
           { echo "build=$picked"; echo "deploy=$deploy"; } >> "$GITHUB_OUTPUT"
           echo "building: $picked | deploy/ changed: $deploy"
 

@@ -17,6 +17,7 @@
 #
 # Stages (each only for components whose paths changed):
 #   changes -> lint -> typecheck + test (parallel) -> build -> release (main only: bundle deploy/ -> GHCR :main)
+#   Only *.md files changed in a component: no lint/typecheck/test, but build still runs (the image can hold them).
 #   register (main only, independent): make sure homelab's Flux watches this app's bundle
 #
 # What each lang runs (in the component's "dir"). lang left out = detected from the files in "dir":
@@ -57,7 +58,8 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
-      build: ${{ steps.pick.outputs.build }} # the subset of `components` to check + build
+      build: ${{ steps.pick.outputs.build }} # the subset of `components` to build
+      check: ${{ steps.pick.outputs.check }} # the subset of `build` with a change that is not *.md: lint, typecheck, test
       deploy: ${{ steps.pick.outputs.deploy }} # did deploy/ change? (config-only change still needs a release)
       release: ${{ steps.kind.outputs.release }}
       tag: ${{ steps.kind.outputs.tag }}
@@ -79,7 +81,7 @@ jobs:
         run: |
           # no usable "before" commit -> everything counts as changed
           changed() { ! git cat-file -e "${BEFORE:-none}^{commit}" 2>/dev/null || ! git diff --quiet "$BEFORE" HEAD -- "$@"; }
-          picked='[]'
+          picked='[]'; check='[]'
           while read -r c; do
             # lang missing or "auto": pyproject.toml -> python, package.json -> node (in the component's dir)
             if [ "$(jq -r '.lang // "auto"' <<<"$c")" = auto ]; then
@@ -92,18 +94,20 @@ jobs:
             fi
             read -ra paths <<<"$(jq -r .paths <<<"$c")" # "apps/api packages" -> (apps/api packages)
             if changed "${paths[@]}"; then picked=$(jq -c --argjson c "$c" '. + [$c]' <<<"$picked"); fi
+            # markdown is not code: a *.md-only change needs no lint/typecheck/test
+            if changed "${paths[@]}" ':(exclude,glob)**/*.md'; then check=$(jq -c --argjson c "$c" '. + [$c]' <<<"$check"); fi
           done < <(jq -c '.[]' <<<"$COMPONENTS")
           if changed deploy; then deploy=true; else deploy=false; fi
-          { echo "build=$picked"; echo "deploy=$deploy"; } >> "$GITHUB_OUTPUT"
-          echo "building: $picked | deploy/ changed: $deploy"
+          { echo "build=$picked"; echo "check=$check"; echo "deploy=$deploy"; } >> "$GITHUB_OUTPUT"
+          echo "building: $picked | checking: $check | deploy/ changed: $deploy"
 
   # Stage 1: seconds-fast style checks. Fail here = nothing slower runs.
   lint:
     needs: changes
-    if: needs.changes.outputs.build != '[]'
+    if: needs.changes.outputs.check != '[]'
     runs-on: ubuntu-latest
     strategy:
-      matrix: { component: "${{ fromJSON(needs.changes.outputs.build) }}" }
+      matrix: { component: "${{ fromJSON(needs.changes.outputs.check) }}" }
     defaults:
       run: { working-directory: "${{ matrix.component.dir || '.' }}" }
     steps:
@@ -121,9 +125,10 @@ jobs:
   # Stage 2a: types. Runs in parallel with test.
   typecheck:
     needs: [changes, lint]
+    if: needs.changes.outputs.check != '[]'
     runs-on: ubuntu-latest
     strategy:
-      matrix: { component: "${{ fromJSON(needs.changes.outputs.build) }}" }
+      matrix: { component: "${{ fromJSON(needs.changes.outputs.check) }}" }
     defaults:
       run: { working-directory: "${{ matrix.component.dir || '.' }}" }
     steps:
@@ -146,9 +151,10 @@ jobs:
   # Stage 2b: tests. Runs in parallel with typecheck.
   test:
     needs: [changes, lint]
+    if: needs.changes.outputs.check != '[]'
     runs-on: ubuntu-latest
     strategy:
-      matrix: { component: "${{ fromJSON(needs.changes.outputs.build) }}" }
+      matrix: { component: "${{ fromJSON(needs.changes.outputs.check) }}" }
     defaults:
       run: { working-directory: "${{ matrix.component.dir || '.' }}" }
     steps:
@@ -168,9 +174,10 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run test
 
-  # Stage 3: only if every check passed. Image: ghcr.io/<owner>/<app>-<component>:<sha> (or :snapshot-<sha>)
+  # Stage 3: only if every check passed (or was skipped: *.md-only change). Image: ghcr.io/<owner>/<app>-<component>:<sha> (or :snapshot-<sha>)
   build:
     needs: [changes, typecheck, test]
+    if: "!cancelled() && !failure() && needs.changes.outputs.build != '[]'"
     runs-on: ubuntu-latest # GitHub's runners are x86_64, same as the VM: no cross-building needed
     permissions: { contents: read, packages: write }
     strategy:
